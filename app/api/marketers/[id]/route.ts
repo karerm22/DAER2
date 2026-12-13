@@ -1,33 +1,34 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { verifyMarketersAdmin } from "@/lib/supabase/marketers/admin-auth";
 
 export const runtime = "nodejs";
 
-async function checkAdmin() {
-  const auth = await verifyMarketersAdmin();
-
-  if (!auth.ok) {
-    return NextResponse.json(
-      { error: auth.message },
-      { status: auth.status }
-    );
-  }
-
-  return null;
-}
-
-// PATCH: تعديل بيانات المسوق
+// PATCH: تعديل بيانات المسوق بدون تسجيل دخول الأدمن
 export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const denied = await checkAdmin();
-    if (denied) return denied;
-
     const { id } = await params;
-    const body = await request.json();
+
+    if (!id) {
+      return NextResponse.json(
+        { error: "معرف المسوق غير صحيح." },
+        { status: 400 }
+      );
+    }
+
+    let body: Record<string, unknown>;
+
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: "بيانات الطلب غير صحيحة." },
+        { status: 400 }
+      );
+    }
+
     const admin = createAdminClient();
 
     const { data: current, error: findError } = await admin
@@ -62,11 +63,15 @@ export async function PATCH(
       }
     }
 
-    // التحقق من اسم المسوق
+    // الاسم
     if (updates.name !== undefined) {
-      if (typeof updates.name !== "string" || !updates.name.trim()) {
+      if (
+        typeof updates.name !== "string" ||
+        !updates.name.trim() ||
+        updates.name.length > 100
+      ) {
         return NextResponse.json(
-          { error: "اسم المسوق مطلوب." },
+          { error: "اسم المسوق غير صحيح." },
           { status: 400 }
         );
       }
@@ -74,32 +79,20 @@ export async function PATCH(
       updates.name = updates.name.trim();
     }
 
-    // التحقق من عدد الكورسات المخصص
-    if (updates.course_quota !== undefined) {
-      const quota = Number(updates.course_quota);
+    // الأعداد
+    for (const field of ["course_quota", "sold_courses"]) {
+      if (updates[field] !== undefined) {
+        const value = Number(updates[field]);
 
-      if (!Number.isInteger(quota) || quota < 0) {
-        return NextResponse.json(
-          { error: "عدد الكورسات المسموح بها غير صحيح." },
-          { status: 400 }
-        );
+        if (!Number.isInteger(value) || value < 0) {
+          return NextResponse.json(
+            { error: `قيمة ${field} غير صحيحة.` },
+            { status: 400 }
+          );
+        }
+
+        updates[field] = value;
       }
-
-      updates.course_quota = quota;
-    }
-
-    // التحقق من عدد الكورسات المباعة
-    if (updates.sold_courses !== undefined) {
-      const sold = Number(updates.sold_courses);
-
-      if (!Number.isInteger(sold) || sold < 0) {
-        return NextResponse.json(
-          { error: "عدد الكورسات المباعة غير صحيح." },
-          { status: 400 }
-        );
-      }
-
-      updates.sold_courses = sold;
     }
 
     const finalQuota = Number(
@@ -119,20 +112,21 @@ export async function PATCH(
       );
     }
 
-    // التحقق من نوع العمولة
-    if (
-      updates.commission_type !== undefined &&
-      !["percentage", "fixed"].includes(
-        String(updates.commission_type)
-      )
-    ) {
-      return NextResponse.json(
-        { error: "نوع العمولة غير صحيح." },
-        { status: 400 }
-      );
+    // نوع العمولة
+    if (updates.commission_type !== undefined) {
+      if (
+        !["percentage", "fixed"].includes(
+          String(updates.commission_type)
+        )
+      ) {
+        return NextResponse.json(
+          { error: "نوع العمولة غير صحيح." },
+          { status: 400 }
+        );
+      }
     }
 
-    // التحقق من القيم المالية
+    // القيم المالية
     for (const field of [
       "sales_amount",
       "commission_value",
@@ -152,7 +146,7 @@ export async function PATCH(
       }
     }
 
-    // التحقق من حالة الحساب
+    // حالة الحساب
     if (
       updates.is_active !== undefined &&
       typeof updates.is_active !== "boolean"
@@ -163,7 +157,7 @@ export async function PATCH(
       );
     }
 
-    // التحقق من كلمة المرور الجديدة
+    // كلمة المرور
     const hasNewPassword =
       body.password !== undefined && body.password !== "";
 
@@ -196,12 +190,12 @@ export async function PATCH(
       );
     }
 
-    // تحديث كلمة المرور إن وجدت
+    // تحديث كلمة المرور
     if (hasNewPassword) {
       const { error: passwordError } =
         await admin.auth.admin.updateUserById(
           current.auth_user_id,
-          { password: body.password }
+          { password: body.password as string }
         );
 
       if (passwordError) throw passwordError;
@@ -227,6 +221,7 @@ export async function PATCH(
       message: "تم تحديث بيانات المسوق بنجاح.",
       marketer,
     });
+
   } catch (error) {
     console.error("PATCH marketer error:", error);
 
@@ -237,16 +232,21 @@ export async function PATCH(
   }
 }
 
-// DELETE: حذف المسوق
+// DELETE: حذف المسوق وسجل حسابه
 export async function DELETE(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const denied = await checkAdmin();
-    if (denied) return denied;
-
     const { id } = await params;
+
+    if (!id) {
+      return NextResponse.json(
+        { error: "معرف المسوق غير صحيح." },
+        { status: 400 }
+      );
+    }
+
     const admin = createAdminClient();
 
     const { data: marketer, error: findError } = await admin
@@ -262,6 +262,7 @@ export async function DELETE(
       );
     }
 
+    // حذف سجل المسوق
     const { error: deleteError } = await admin
       .from("marketers")
       .delete()
@@ -269,29 +270,27 @@ export async function DELETE(
 
     if (deleteError) throw deleteError;
 
+    // حذف حساب تسجيل الدخول المرتبط
     if (marketer.auth_user_id) {
       const { error: authDeleteError } =
-        await admin.auth.admin.deleteUser(marketer.auth_user_id);
+        await admin.auth.admin.deleteUser(
+          marketer.auth_user_id
+        );
 
       if (authDeleteError) {
-        console.error(
-          "Auth user deletion error:",
-          authDeleteError
-        );
+        console.error("Auth deletion error:", authDeleteError);
 
-        return NextResponse.json(
-          {
-            message: "تم حذف سجل المسوق، لكن تعذر حذف حساب تسجيل الدخول.",
-            warning: true,
-          },
-          { status: 500 }
-        );
+        return NextResponse.json({
+          message: "تم حذف سجل المسوق، لكن تعذر حذف حساب تسجيل الدخول.",
+          warning: true,
+        });
       }
     }
 
     return NextResponse.json({
       message: "تم حذف المسوق بنجاح.",
     });
+
   } catch (error) {
     console.error("DELETE marketer error:", error);
 
